@@ -98,7 +98,7 @@ openHieAsts = do
   pure [(file, ast) | (file, Just (ast, _)) <- zip files asts]
 
 -- | Look up the files that refer to each of the names. hiedb does not index
--- unsaved edits, so open files are answered from their HIE ASTs as well.
+-- unsaved edits, so open files are answered from their HIE ASTs instead.
 referenceIndex
   :: WithHieDb
   -> [(NormalizedFilePath, HieAstResult)] -- ^ the open files
@@ -108,9 +108,12 @@ referenceIndex withHieDb open names =
   fmap (Map.fromList . catMaybes) $ for names $ \ name ->
     for (nameModule_maybe name) $ \ m -> do
       rows <- withHieDb $ \ db ->
-        findReferences db True (nameOccName name) (Just $ moduleName m) (Just $ moduleUnit m) []
+        findReferences db True (nameOccName name) (Just $ moduleName m) (Just $ moduleUnit m) openFiles
       pure (name, Set.fromList $ openReferences name ++ mapMaybe rowFile rows)
   where
+    openFiles :: [FilePath]
+    openFiles = map (fromNormalizedFilePath . fst) open
+
     openReferences :: Name -> [NormalizedFilePath]
     openReferences name =
       [file | (file, HAR{refMap}) <- open, Map.member (Right name) refMap]
