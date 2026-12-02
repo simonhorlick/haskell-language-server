@@ -8,7 +8,6 @@ module Ide.Plugin.Retrie
   , Log
   ) where
 
-import           Control.Concurrent.STM           (readTVarIO)
 import           Control.Exception.Safe           (throwIO, try)
 import           Control.Lens.Operators
 import           Control.Monad                    (forM, when)
@@ -23,7 +22,6 @@ import           Data.Either                      (partitionEithers)
 import           Data.Foldable                    (for_, toList)
 import           Data.Generics                    (GenericQ, everything, extQ,
                                                    mkQ)
-import           Data.Hashable                    (unhashed)
 import qualified Data.IntSet                      as IntSet
 import           Data.List.Extra                  (sortOn)
 import qualified Data.Map                         as Map
@@ -33,8 +31,6 @@ import           Development.IDE                  hiding (pluginHandlers,
                                                    pluginRules)
 import           Development.IDE.Core.PluginUtils
 import           Development.IDE.Core.Rules       (getSourceFileSource)
-import           Development.IDE.Core.Shake       (ShakeExtras (..),
-                                                   toKnownFiles)
 import qualified GHC.LanguageExtensions.Type      as LangExt
 import           GHC.Parser.Annotation            (LocatedN)
 import           Ide.Plugin.Error                 (PluginError (..),
@@ -344,9 +340,11 @@ callRetrie recorder progress state spec origin site = do
   let retrie = applyAt (siteToSpan site) updateContext rewrites
   let buildImports tct = extractImports check tct spec
 
-  knownFiles <- toKnownFiles . unhashed <$>
-    liftIO (readTVarIO (knownTargetsVar $ shakeExtras state))
-  targets <- getTargets site retrie knownFiles
+  targets <- case site of
+    Site loc -> pure [getLocationNfp loc]
+    Everywhere -> do
+      defHie <- useOrFail state "Retrie.GetHieAst" NoTypeCheck GetHieAst origin
+      getTargets state defHie rewrites
 
   results <- forM targets $
     rewriteModule recorder progress state defFix buildImports retrie
