@@ -151,6 +151,16 @@ foldTests :: TestTree
 foldTests =
   testGroup "Fold"
     [ testFold "top level function" ["FoldExpression"] 2 0
+    , testCase "folds in a module that uses the names of the body" $
+        runWithRetrie ["CrossFileDef", "FoldUse"] $ do
+          defDoc <- openDoc "CrossFileDef.hs" "haskell"
+          useDoc <- openDoc "FoldUse.hs" "haskell"
+          _ <- waitForTypecheck useDoc
+          resolveAndExecuteCodeAction =<<
+            codeActionAt (titleStartsWith "Fold") defDoc (Position 5 0)
+          useContents <- documentContents useDoc
+          useExpected <- liftIO $ T.readFile (testDataDir </> "FoldUse.expected.hs")
+          liftIO $ useContents @?= useExpected
     ]
 
 testProvider :: TestName -> NE.NonEmpty FilePath -> UInt -> UInt -> [Text] -> TestTree
