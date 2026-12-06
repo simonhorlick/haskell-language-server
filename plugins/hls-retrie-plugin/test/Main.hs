@@ -121,6 +121,8 @@ unfoldTests =
     [ testUnfold "top level function" ["Identity"] 4 0
     , testUnfold "active cpp branch only" ["CPP"] 5 0
     , testUnfold "comment in the definition" ["UnfoldComment"] 4 0
+    -- https://github.com/haskell/haskell-language-server/issues/5200
+    , expectFail $ testUnfold "record constructor" ["RecCon"] 3 0
 
       -- The action is run in the defining module, but the changes all happen
       -- in the target module.
