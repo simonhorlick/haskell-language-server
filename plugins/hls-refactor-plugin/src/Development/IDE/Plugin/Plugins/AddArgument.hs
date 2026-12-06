@@ -32,10 +32,7 @@ import           Language.Haskell.GHC.ExactPrint           (d1)
 
 #if !MIN_VERSION_ghc(9,9,0)
 import           Development.IDE.GHC.Compat.ExactPrint     (makeDeltaAst)
-import           Development.IDE.GHC.ExactPrint            (genAnchor1)
-import           GHC.Parser.Annotation                     (EpAnn (..),
-                                                            SrcSpanAnn' (..),
-                                                            emptyComments)
+import           GHC.Parser.Annotation                     (SrcSpanAnn' (..))
 import           GHC.Types.SrcLoc                          (generatedSrcSpan)
 #endif
 
