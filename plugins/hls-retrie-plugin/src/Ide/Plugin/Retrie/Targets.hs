@@ -5,9 +5,9 @@
 -- better integrates with the rest of HLS. The rewrite patterns are
 -- constructed from the parsed source before name resolution, but identifiers
 -- can be looked up in the renamed source as the spans containing the
--- identifiers are passed along unmodified. We use the HIE AST to map back
--- to 'Name's and check the hiedb to determine which modules reference these
--- 'Name's.
+-- identifiers are passed along unmodified. We use the 'RenameInfo' to map
+-- back to 'Name's and check the hiedb to determine which modules reference
+-- these 'Name's.
 module Ide.Plugin.Retrie.Targets (getTargets) where
 
 import           Control.Concurrent.STM      (readTVarIO)
@@ -23,12 +23,12 @@ import           Development.IDE
 import           Development.IDE.Core.Shake
 import           Development.IDE.GHC.Compat
 import           Development.IDE.Types.Shake (WithHieDb)
-import           GHC.Iface.Ext.Utils         (RefMap)
 import           GHC.Parser.Annotation       (LocatedN)
 import           HieDb                       (RefRow, Res, findReferences,
                                               modInfoSrcFile, (:.) (..))
-import           Retrie                      (Rewrite, astA)
+import           Retrie                      (RenameInfo, Rewrite, astA)
 import           Retrie.Quantifiers          (isQ)
+import           Retrie.RenameInfo           (lookupName)
 import           Retrie.Types                (Query (..))
 import           Retrie.Universe             (Universe)
 
@@ -38,12 +38,12 @@ type ReferenceIndex = Map.Map Name (Set.HashSet NormalizedFilePath)
 -- | Lists the known files that the rewrites can match in.
 getTargets
   :: IdeState
-  -> HieAstResult -- ^ of the module the rewrites were built from
+  -> RenameInfo -- ^ of the module the rewrites were built from
   -> [Rewrite Universe]
   -> IO [NormalizedFilePath]
-getTargets state HAR{refMap} rewrites = do
+getTargets state ri rewrites = do
   let extras = shakeExtras state
-      names = map (groundNames $ namesBySpan refMap) rewrites
+      names = map (groundNames ri) rewrites
   known <- toKnownFiles . unhashed <$> readTVarIO (knownTargetsVar extras)
   open <- runAction "Retrie.openReferences" state openHieAsts
   index <- referenceIndex (withHieDb extras) open (nubOrd $ concat names)
@@ -66,26 +66,12 @@ selectTargets known index = foldMap matching
     matching = foldr Set.intersection known . mapMaybe (`Map.lookup` index)
 
 -- | The names a rewrite's pattern refers to. See 'Retrie.GroundTerms'.
-groundNames :: Map.Map RealSrcSpan [Name] -> Rewrite Universe -> [Name]
-groundNames bySpan Query{qQuantifiers, qPattern} =
-  [ name
-  | L l rdr <- listify isGround (astA qPattern)
-  , RealSrcSpan sp _ <- [locA l]
-  , name <- Map.findWithDefault [] sp bySpan
-    -- evidence and other implicit names share the span of an identifier
-  , occNameFS (occName name) == occNameFS (occName rdr)
-  ]
+groundNames :: RenameInfo -> Rewrite Universe -> [Name]
+groundNames ri Query{qQuantifiers, qPattern} =
+  mapMaybe (lookupName ri) $ listify isGround (astA qPattern)
   where
     isGround :: LocatedN RdrName -> Bool
     isGround (L _ rdr) = not $ isQ rdr qQuantifiers
-
--- | The names found at each span of a module.
-namesBySpan :: RefMap a -> Map.Map RealSrcSpan [Name]
-namesBySpan refMap = Map.fromListWith (++)
-  [ (sp, [name])
-  | (Right name, occurrences) <- Map.toList refMap
-  , (sp, _) <- occurrences
-  ]
 
 -- | The HIE ASTs of the open files.
 openHieAsts :: Action [(NormalizedFilePath, HieAstResult)]

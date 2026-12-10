@@ -343,19 +343,18 @@ callRetrie recorder progress state spec origin site = do
   check  <- useOrFail state "Retrie.TypeCheck" NoTypeCheck TypeCheck origin
   defFix <- fixityEnvFor <$> useOrFail state "Retrie.GetFixity" NoTypeCheck GetFixity origin
   defPm  <- useOrFail state "Retrie.GetFixedParsedModule" NoParse GetFixedParsedModule origin
-  defHie <- useOrFail state "Retrie.GetHieAst" NoTypeCheck GetHieAst origin
 
   rewrites <- parseSpecs state origin defPm defFix [spec]
 
   -- restrict rewrites to a specific location
   let defRi = mkRenameInfo $ tmrRenamed check
-  let retrie targetRi =
+      retrie targetRi =
         applyAt (defRi <> targetRi) (siteToSpan site) updateContext rewrites
   let buildImports tct = extractImports check tct spec
 
   targets <- case site of
     Site loc   -> pure [getLocationNfp loc]
-    Everywhere -> getTargets state defHie rewrites
+    Everywhere -> getTargets state defRi rewrites
 
   results <- forM targets $
     rewriteModule recorder progress state defFix buildImports retrie
