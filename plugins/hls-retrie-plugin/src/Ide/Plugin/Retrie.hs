@@ -16,7 +16,7 @@ import           Control.Monad.IO.Class           (MonadIO (liftIO))
 import           Control.Monad.IO.Unlift          (askRunInIO)
 import           Control.Monad.Trans.Class        (MonadTrans (lift))
 import           Control.Monad.Trans.Except       (ExceptT (..), runExceptT)
-import           Data.Bifunctor                   (second)
+import           Data.Bifunctor                   (first, second)
 import           Data.Data
 import           Data.Either                      (partitionEithers)
 import           Data.Foldable                    (for_, toList)
@@ -43,10 +43,9 @@ import           Language.LSP.Protocol.Message    as LSP
 import           Language.LSP.Protocol.Types      as LSP
 import           Language.LSP.Server              (ProgressCancellable (Cancellable))
 import           Retrie                           (Annotated (astA),
-                                                   AnnotatedModule,
-                                                   applyWithUpdate,
-                                                   applyWithUpdateAndStrategy,
-                                                   topDown)
+                                                   AnnotatedModule, RenameInfo,
+                                                   applyWith, mkRenameInfo,
+                                                   topDown, topDownPrune)
 import           Retrie.Context
 import           Retrie.CPP                       (CPP (..), addImportsCPP,
                                                    printCPP)
@@ -55,6 +54,7 @@ import           Retrie.ExactPrint                (AnnotatedImports, TransformT,
 import           Retrie.Expr                      (mkLocatedHsVar)
 import           Retrie.Fixity                    (FixityEnv)
 import           Retrie.Monad                     (Retrie, runRetrie)
+import           Retrie.RenameInfo                (resolveNames)
 import           Retrie.Replace                   (Change (..),
                                                    Replacement (..))
 import           Retrie.Rewrites
@@ -153,7 +153,8 @@ resolveInlineThis recorder state ca RunRetrieInlineThisParams{..} = ExceptT $
       findBinder (definedAt defSpan) (tmrRenamed check)
     checkBinder inlineIntoThisLocation b
 
-    rewrites <- buildInlineRewrites defPm defSpan inlineIntoThisLocation name
+    rewrites <- buildInlineRewrites
+      (mkRenameInfo $ tmrRenamed check) defPm defSpan inlineIntoThisLocation name
 
     -- rewrite a single module
     target <- getNormalizedFilePathE inlineTargetFile
@@ -195,24 +196,26 @@ checkBinder siteRestriction (name, matches) = do
       "definition has several clauses, guards or a record wildcard"
 
 -- | Build rewrites to inline a definition, optionally restricted to a single
--- site.
+-- site. They take the 'RenameInfo' of the module they are applied to.
 buildInlineRewrites
   :: MonadIO m
-  => AnnotatedModule
+  => RenameInfo -- ^ of the defining module
+  -> AnnotatedModule
   -> RealSrcSpan
   -> SiteRestriction
   -> LIdP GhcRn
-  -> m (Retrie ())
-buildInlineRewrites defParsed defSpan siteRestriction name = do
+  -> m (RenameInfo -> Retrie ())
+buildInlineRewrites defRi defParsed defSpan siteRestriction name = do
   inlineRewrite <- liftIO $
     constructInlineFromIdentifer mempty defParsed defSpan
   let
     siteSp = siteToSpan siteRestriction
     rewrites = maybe inlineRewrite (\s -> map (headAt s) inlineRewrite) siteSp
-    inline
+    inline targetRi
       | isExternalName (unLoc name) =
-          applyAt siteSp updateContext rewrites
-      | otherwise = applyLocal siteSp defSpan rewrites
+          applyAt ri siteSp updateContext rewrites
+      | otherwise = applyLocal ri siteSp defSpan rewrites
+      where ri = defRi <> targetRi
   pure inline
 
 -- | Whether a definition's body uses the name it defines.
@@ -223,8 +226,8 @@ referencesName name = everything (||) (False `mkQ` uses)
     uses = everything (||) (False `mkQ` (== name))
 
 -- | Only install rewrites when the target subtree has been reached.
-applyLocal :: Maybe RealSrcSpan -> RealSrcSpan -> [Rewrite Universe] -> Retrie ()
-applyLocal site defSpan rewrites = applyAt site updater moduleRewrites
+applyLocal :: RenameInfo -> Maybe RealSrcSpan -> RealSrcSpan -> [Rewrite Universe] -> Retrie ()
+applyLocal ri site defSpan rewrites = applyAt ri site updater moduleRewrites
   where
     -- retrie will exit early if there are no rewrites, so just stub them out
     -- at the top level.
@@ -238,7 +241,8 @@ applyLocal site defSpan rewrites = applyAt site updater moduleRewrites
     -- attach the rewrites at this subtree
     install c = c
       { ctxtRewriter =
-          foldMap (mkLocalRewriter (ctxtInScope c)) rewrites <> ctxtRewriter c }
+          foldMap (mkLocalRewriter (ctxtInScope c) . first (resolveNames ri)) rewrites
+            <> ctxtRewriter c }
 
     -- does this node bind the target definition for it's ith child?
     bindsDefinition :: Int -> GenericQ Bool
@@ -262,9 +266,15 @@ applyLocal site defSpan rewrites = applyAt site updater moduleRewrites
            , RealSrcSpan sp _ <- [getLocA fun_id] ]
     definesIt _ = False
 
-applyAt :: Maybe RealSrcSpan -> ContextUpdater -> [Rewrite Universe] -> Retrie ()
-applyAt (Just site) update = applyWithUpdate (atSite site update)
-applyAt Nothing update     = applyWithUpdateAndStrategy update topDown
+-- | Apply the rewrites everywhere, or at a single site. With the
+-- 'RenameInfo' of the modules involved retrie matches a top-level or imported
+-- name by 'Name' rather than by spelling, renames the binders of record puns
+-- and wildcards that would capture, and skips a rewrite where a record
+-- expression reads a variable through a pun or wildcard that the rewrite
+-- would rename or substitute.
+applyAt :: RenameInfo -> Maybe RealSrcSpan -> ContextUpdater -> [Rewrite Universe] -> Retrie ()
+applyAt ri (Just site) update = applyWith ri (atSite site update) topDownPrune
+applyAt ri Nothing update     = applyWith ri update topDown
 
 -- | In the case of nested matches, such as @f (f x)@, the cursor on the inner
 -- @f@ matches both the inner and outer applications. If a match occurs within
@@ -338,7 +348,9 @@ callRetrie recorder progress state spec origin site = do
   rewrites <- parseSpecs state origin defPm defFix [spec]
 
   -- restrict rewrites to a specific location
-  let retrie = applyAt (siteToSpan site) updateContext rewrites
+  let defRi = mkRenameInfo $ tmrRenamed check
+  let retrie targetRi =
+        applyAt (defRi <> targetRi) (siteToSpan site) updateContext rewrites
   let buildImports tct = extractImports check tct spec
 
   targets <- case site of
@@ -365,7 +377,7 @@ rewriteModule
   -> IdeState
   -> FixityEnv
   -> (TcModuleResult -> Either String AnnotatedImports)
-  -> Retrie ()
+  -> (RenameInfo -> Retrie ()) -- ^ the rewrites, given the target's 'RenameInfo'
   -> NormalizedFilePath
   -> IO (Either CallRetrieError [(Uri, TextEdit)])
 rewriteModule _ progress state defFix buildImports retrie nt = runExceptT $ do
@@ -382,7 +394,7 @@ rewriteModule _ progress state defFix buildImports retrie nt = runExceptT $ do
   imps <- either (throwError . CannotImport nt) pure $ buildImports targetCheck
 
   (_, ast', change) <- lift $
-    runRetrie (defFix <> targetFix) retrie ast
+    runRetrie (defFix <> targetFix) (retrie $ mkRenameInfo $ tmrRenamed targetCheck) ast
 
   when (changeHitsCPP lines change) $ throwError $
     CallRetrieInternalError "the left-hand-side of a rewrite must not span a CPP directive" nt

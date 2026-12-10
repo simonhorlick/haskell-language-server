@@ -5,6 +5,7 @@
 
 module Main (main) where
 
+import           Data.Foldable       (for_)
 import qualified Data.List.NonEmpty  as NE
 import           Data.Text           (Text)
 import qualified Data.Text           as T
@@ -76,9 +77,13 @@ inlineThisTests =
       , testInline "right-associative expression needs parens" ["RightAssocOp"] 8 4
       , testInline "where to let" ["WhereToLet"] 7 6
       , testInline "where to let arg substitution" ["WhereToLetSubst"] 6 4
-      , expectFail $ testInline "qualified" ["Qualified"] 5 6
+      , testInline "qualified" ["Qualified"] 5 6
       , testInline "single clause pattern" ["Pattern"] 5 4
       , testInline "rename let binding" ["Capture"] 7 6
+      , testInline "rename record wildcard binder" ["WildcardPat"] 10 6
+      , testInline "rename record pun binder" ["PunPat"] 10 6
+      , testInline "rename record wildcard binder of a where function" ["WildcardPatWhere"] 7 6
+      , testInline "qualified constructor for a where function's pattern" ["WhereConPattern"] 6 4
       , testInline "comment in an argument" ["CommentArg"] 7 6
       , testInline "comment in an argument with cpp" ["CommentArgCpp"] 9 6
       ]
@@ -103,6 +108,7 @@ inlineThisTests =
       , testInline "appends an import once when other uses remain" ["CrossFileUses", "CrossFileDef"] 6 4
       , testInline "import unqualified to match template" ["QualifiedScopeUse", "CrossFileDef"] 6 4
       , testInline "import qualified" ["QualifiedBodyUse", "QualifiedBodyDef"] 5 4
+      , testInline "qualified use of an imported function" ["QualifiedUse", "CrossFileDef"] 6 6
       , testRefused "different field selector" ["FieldClash", "FieldClashDef"] 9 4 $ clash "name"
       , testRefused "local variable clashes with field selector" ["VarClash", "FieldClashDef"] 10 4 $ clash "name"
       , testRefused "clashing field selectors" ["FieldFieldClash", "FieldClashDef"] 9 4 $ clash "name"
@@ -124,33 +130,28 @@ unfoldTests =
 
       -- The action is run in the defining module, but the changes all happen
       -- in the target module.
-    , testCase "rewrites the defining module too" $
-        runWithRetrie ["CrossFileDef", "CrossFileUse"] $ do
-          defDoc <- openDoc "CrossFileDef.hs" "haskell"
-          useDoc <- openDoc "CrossFileUse.hs" "haskell"
-          _ <- waitForTypecheck useDoc
-          resolveAndExecuteCodeAction =<< unfoldE defDoc
-          useContents <- documentContents useDoc
-          defContents <- documentContents defDoc
-          useExpected <- liftIO $ T.readFile (testDataDir </> "CrossFileUse.expected.hs")
-          defExpected <- liftIO $ T.readFile (testDataDir </> "CrossFileDef.hs")
-          liftIO $ useContents @?= useExpected
-          liftIO $ defContents @?= defExpected
-    , testCase "leaves another definition of the same name alone" $
-        runWithRetrie ["CrossFileDef", "CrossFileUse", "SameName"] $ do
-          defDoc <- openDoc "CrossFileDef.hs" "haskell"
-          useDoc <- openDoc "CrossFileUse.hs" "haskell"
-          otherDoc <- openDoc "SameName.hs" "haskell"
-          _ <- waitForTypecheck useDoc
-          _ <- waitForTypecheck otherDoc
-          resolveAndExecuteCodeAction =<< unfoldE defDoc
-          useContents <- documentContents useDoc
-          otherContents <- documentContents otherDoc
-          useExpected <- liftIO $ T.readFile (testDataDir </> "CrossFileUse.expected.hs")
-          otherExpected <- liftIO $ T.readFile (testDataDir </> "SameName.hs")
-          liftIO $ useContents @?= useExpected
-          liftIO $ otherContents @?= otherExpected
+    , testUnfoldE "rewrites the defining module too"
+        [("CrossFileUse", "CrossFileUse.expected")]
+    , testUnfoldE "leaves another definition of the same name alone"
+        [("CrossFileUse", "CrossFileUse.expected"), ("SameName", "SameName")]
+    , testUnfoldE "rewrites a qualified use, not another definition of the same name"
+        [("SameNameUse", "SameNameUse.expected")]
     ]
+
+-- | Unfold e of CrossFileDef.hs with the other files open as well. The
+-- defining module is left as it is, and each other file ends up as the
+-- file that holds its expected contents.
+testUnfoldE :: TestName -> [(FilePath, FilePath)] -> TestTree
+testUnfoldE title others =
+  testCase title $ runWithRetrie ("CrossFileDef" NE.:| map fst others) $ do
+    defDoc <- openDoc "CrossFileDef.hs" "haskell"
+    docs <- traverse (\ (f, _) -> openDoc (f <.> "hs") "haskell") others
+    mapM_ waitForTypecheck docs
+    resolveAndExecuteCodeAction =<< unfoldE defDoc
+    for_ (zip (defDoc : docs) ("CrossFileDef" : map snd others)) $ \ (doc, expected) -> do
+      contents <- documentContents doc
+      wanted <- liftIO $ T.readFile (testDataDir </> expected <.> "hs")
+      liftIO $ contents @?= wanted
 
 -- | The "Unfold e" action on the definition in CrossFileDef.hs.
 unfoldE :: TextDocumentIdentifier -> Session CodeAction
@@ -165,6 +166,7 @@ foldTests :: TestTree
 foldTests =
   testGroup "Fold"
     [ testFold "top level function" ["FoldExpression"] 2 0
+    , testFold "expression that qualifies a name differently" ["FoldQualified"] 6 0
     ]
 
 testProvider :: TestName -> NE.NonEmpty FilePath -> UInt -> UInt -> [Text] -> TestTree
