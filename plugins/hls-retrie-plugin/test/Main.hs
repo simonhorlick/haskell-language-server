@@ -63,10 +63,13 @@ inlineThisTests =
       , testInline "outer of two nested uses" ["NestedUseOuter"] 3 6
       , testInline "where binder, every use" ["WhereBinder"] 5 4
       , testInline "where binder, nested use" ["WhereBinderNested"] 5 4
+      , testInline "where binder, other definitions of the same name" ["WhereBinderSameName"] 9 4
       , testInline "let binder" ["NestedLet"] 4 6
       , testInline "nested let function" ["NestedLet"] 5 5
       , testInline "nested function shadowing a top-level one" ["ShadowLocal"] 6 26
       , testInline "guard let function" ["GuardLet"] 5 12
+      , testInline "guard let binder, same name in an earlier guard" ["GuardLetEarlier"] 9 8
+      , testInline "do let binder" ["DoLet"] 5 6
       , testInline "operator" ["Operator"] 4 8
       , testInline "uses imported fixities" ["OpChain"] 8 4
       , testInline "definition uses imported fixities" ["OpChainDef"] 8 4
