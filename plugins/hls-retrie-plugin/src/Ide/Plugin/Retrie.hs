@@ -208,8 +208,7 @@ buildInlineRewrites defRi defParsed defSpan siteRestriction = do
   let
     siteSp = siteToSpan siteRestriction
     rewrites = maybe inlineRewrite (\s -> map (headAt s) inlineRewrite) siteSp
-  pure $ \ targetRi ->
-    applyAt (defRi <> targetRi) siteSp updateContext rewrites
+  pure $ \ targetRi -> applyAt (defRi <> targetRi) siteSp rewrites
 
 -- | Whether a definition's body uses the name it defines.
 referencesName :: Name -> MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
@@ -224,9 +223,9 @@ referencesName name = everything (||) (False `mkQ` uses)
 -- that would capture, and skips a rewrite where a record expression reads a
 -- variable through a pun or wildcard that the rewrite would rename or
 -- substitute.
-applyAt :: RenameInfo -> Maybe RealSrcSpan -> ContextUpdater -> [Rewrite Universe] -> Retrie ()
-applyAt ri (Just site) update = applyWith ri (atSite site update) topDownPrune
-applyAt ri Nothing update     = applyWith ri update topDown
+applyAt :: RenameInfo -> Maybe RealSrcSpan -> [Rewrite Universe] -> Retrie ()
+applyAt ri (Just site) = applyWith ri (atSite site) topDownPrune
+applyAt ri Nothing     = applyWith ri updateContext topDown
 
 -- | In the case of nested matches, such as @f (f x)@, the cursor on the inner
 -- @f@ matches both the inner and outer applications. If a match occurs within
@@ -243,8 +242,8 @@ headAt site q = q { qResult = second (\transform c -> fmap refuse . transform c)
     holds _            = False
 
 -- | Drop rewriters outside of the target span.
-atSite :: RealSrcSpan -> ContextUpdater -> ContextUpdater
-atSite site update c i x = narrow <$> update c i x
+atSite :: RealSrcSpan -> ContextUpdater
+atSite site c i x = narrow <$> updateContext c i x
   where
     narrow c'
       | gmapQi i holdsSite x = c'
@@ -301,7 +300,7 @@ callRetrie recorder progress state spec origin site = do
   -- restrict rewrites to a specific location
   let defRi = mkRenameInfo $ tmrRenamed check
       retrie targetRi =
-        applyAt (defRi <> targetRi) (siteToSpan site) updateContext rewrites
+        applyAt (defRi <> targetRi) (siteToSpan site) rewrites
   let buildImports tct = extractImports check tct spec
 
   targets <- case site of
